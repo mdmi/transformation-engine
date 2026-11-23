@@ -94,8 +94,9 @@ public class XElementValue implements IElementValue {
 		if (deep) {
 			m_children = new LinkedList<>();
 			for (int i = 0; i < src.m_children.size(); i++) {
-				XElementValue e = src.m_children.get(i);
-				m_children.add(e.clone(true));
+				XElementValue e = src.m_children.get(i).clone(true);
+				e.m_parent = this;
+				m_children.add(e);
 			}
 			m_relations = new ArrayList<>();
 			for (int i = 0; i < src.m_relations.size(); i++) {

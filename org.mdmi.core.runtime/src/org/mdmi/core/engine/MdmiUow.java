@@ -11,11 +11,14 @@ package org.mdmi.core.engine;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -182,9 +185,6 @@ public class MdmiUow implements Runnable {
 			watch.split();
 			logger.info("Split processSourceSemanticModel: " + watch.toSplitString());
 
-			LogSemantic lg = new LogSemantic(DIRECTION.TO);
-			lg.processSemanticModel(this.srcSemanticModel);
-
 			logger.info("Execute processConversions " + Thread.currentThread().getName());
 			processConversions();
 			watch.split();
@@ -206,6 +206,9 @@ public class MdmiUow implements Runnable {
 			watch.split();
 			logger.info("Split postProcess: " + watch.toSplitString());
 			watch.stop();
+
+			LogSemantic lg = new LogSemantic(DIRECTION.TO);
+			lg.processSemanticModel(this.srcSemanticModel);
 
 			LogSemantic targetSemanticLog = new LogSemantic(DIRECTION.FROM);
 			targetSemanticLog.processSemanticModel(this.trgSemanticModel);
@@ -600,6 +603,71 @@ public class MdmiUow implements Runnable {
 		return false;
 	}
 
+	/*
+	 * Prints the elements in whattotransfer as an indented parent-to-child
+	 * hierarchy. An element is shown as a child of the nearest ancestor that
+	 * is also in the set; elements with no ancestor in the set print as roots.
+	 */
+	private void printWhatToTransferHierarchy(Set<IElementValue> whattotransfer) {
+
+		WALK_TRANSFER_LOGGER.trace("=== whattotransfer hierarchy START ===");
+
+		if (whattotransfer == null || whattotransfer.isEmpty()) {
+			WALK_TRANSFER_LOGGER.trace("(no elements)");
+			WALK_TRANSFER_LOGGER.trace("=== whattotransfer hierarchy END ===");
+			return;
+		}
+
+		Set<IElementValue> visited = new HashSet<>();
+
+		for (IElementValue element : whattotransfer) {
+			if (element != null && !hasAncestorInWhatToTransfer(element, whattotransfer)) {
+				printWhatToTransferHierarchy(element, whattotransfer, visited, 0);
+			}
+		}
+
+		// Any element not reached from a root has a broken parent chain.
+		for (IElementValue element : whattotransfer) {
+			if (element != null && !visited.contains(element)) {
+				WALK_TRANSFER_LOGGER.trace("(unreachable) " + elementLabel(element));
+			}
+		}
+
+		WALK_TRANSFER_LOGGER.trace("=== whattotransfer hierarchy END ===");
+	}
+
+	private void printWhatToTransferHierarchy(IElementValue element, Set<IElementValue> whattotransfer,
+			Set<IElementValue> visited, int depth) {
+
+		if (element == null || !visited.add(element)) {
+			return;
+		}
+
+		if (whattotransfer.contains(element)) {
+			StringBuilder indent = new StringBuilder();
+			for (int i = 0; i < depth; i++) {
+				indent.append("  ");
+			}
+			WALK_TRANSFER_LOGGER.trace(indent + elementLabel(element));
+			depth++;
+		}
+
+		if (element.getChildren() == null) {
+			return;
+		}
+
+		for (IElementValue child : element.getChildren()) {
+			printWhatToTransferHierarchy(child, whattotransfer, visited, depth);
+		}
+	}
+
+	private String elementLabel(IElementValue element) {
+		SemanticElement semanticElement = element.getSemanticElement();
+		return (semanticElement != null
+				? semanticElement.getName()
+				: "<no semantic element>") + " [uniqueId=" + element.getUniqueId() + "]";
+	}
+
 	private void walkTransferElements(Set<IElementValue> whattotransfer,
 			HashMap<String, ArrayList<SemanticElement>> targetSementicElementsByBER, ConversionImpl impl) {
 
@@ -611,6 +679,8 @@ public class MdmiUow implements Runnable {
 		}
 
 		WALK_TRANSFER_LOGGER.trace("Elements to transfer: " + whattotransfer.size());
+
+		printWhatToTransferHierarchy(whattotransfer);
 
 		for (IElementValue element : whattotransfer) {
 
@@ -909,7 +979,6 @@ public class MdmiUow implements Runnable {
 			HashMap<String, ArrayList<SemanticElement>> targetSementicElementsByBER) {
 
 		Set<SemanticElement> matchingContainerElements = new LinkedHashSet<>();
-		Set<String> processedContainerIds = new HashSet<>();
 
 		for (MDMIBusinessElementReference businessElement : containerBusinessElements) {
 			if (businessElement == null) {
@@ -930,29 +999,25 @@ public class MdmiUow implements Runnable {
 					continue;
 				}
 
-				// Skip this container if an ancestor container was already processed.
-				if (hasProcessedContainerAncestor(targetElement, processedContainerIds)) {
-					continue;
-				}
-
-				String containerId = targetElement.getUniqueId();
-
-				if (processedContainerIds.add(containerId)) {
-					matchingContainerElements.add(targetElement);
-				}
+				matchingContainerElements.add(targetElement);
 			}
 		}
+
+		// Keep only the topmost matched containers. A matched container nested
+		// inside another matched container is already indexed as part of the
+		// ancestor's subtree, so retaining both would index the descendant
+		// subtree twice and process its source elements multiple times.
+		matchingContainerElements.removeIf(element -> hasMatchedContainerAncestor(element, matchingContainerElements));
 
 		return matchingContainerElements;
 	}
 
-	private boolean hasProcessedContainerAncestor(SemanticElement element, Set<String> processedContainerIds) {
+	private boolean hasMatchedContainerAncestor(SemanticElement element, Set<SemanticElement> matchedContainers) {
 
 		SemanticElement parent = element.getParent();
 
 		while (parent != null) {
-			if (parent.getDatatype() != null && "Container".equals(parent.getDatatype().getName()) &&
-					processedContainerIds.contains(parent.getUniqueId())) {
+			if (matchedContainers.contains(parent)) {
 				return true;
 			}
 
@@ -1027,7 +1092,10 @@ public class MdmiUow implements Runnable {
 
 				String uniqueId = conversionRule.getBusinessElement().getUniqueIdentifier();
 
-				result.computeIfAbsent(uniqueId, key -> new ArrayList<>()).add(semanticElement);
+				ArrayList<SemanticElement> elements = result.computeIfAbsent(uniqueId, key -> new ArrayList<>());
+				if (!elements.contains(semanticElement)) {
+					elements.add(semanticElement);
+				}
 			}
 		}
 
@@ -1117,13 +1185,28 @@ public class MdmiUow implements Runnable {
 
 	private void resolveReferenceMappedElements(Set<IElementValue> whattotransfer) {
 
-		// Collect all reference-mapped elements and FHIR_Id elements recursively.
-		ArrayList<IElementValue> references = new ArrayList<>(collectReferenceMappedElements(whattotransfer));
-
+		// Collect all FHIR_Id elements and snapshot their parents before any
+		// removals. removeElementValue clears the parent links of the removed
+		// subtree, which would otherwise break later lookups against the same
+		// resource when more than one reference points at it.
 		ArrayList<IElementValue> fhirIds = new ArrayList<>(collectFhirIdElements(whattotransfer));
 
-		// Process every reference-mapped element.
-		for (IElementValue referenceElement : references) {
+		Map<IElementValue, IElementValue> fhirIdParents = new IdentityHashMap<>();
+		for (IElementValue fhirId : fhirIds) {
+			fhirIdParents.put(fhirId, fhirId.getParent());
+		}
+
+		// References are resolved against a worklist: a clone can itself
+		// contain reference elements (e.g. a referenced resource referencing
+		// another resource), so references found inside a clone are queued
+		// for resolution as well.
+		Deque<IElementValue> pending = new ArrayDeque<>(collectReferenceMappedElements(whattotransfer));
+
+		int guard = 0;
+
+		while (!pending.isEmpty() && guard++ < 10000) {
+
+			IElementValue referenceElement = pending.poll();
 
 			if (!(referenceElement instanceof XElementValue)) {
 				continue;
@@ -1150,6 +1233,14 @@ public class MdmiUow implements Runnable {
 				continue;
 			}
 
+			IElementValue referenceParent = reference.getParent();
+
+			// A reference inside an already removed subtree can no longer be
+			// resolved; its counterpart inside the clone is queued instead.
+			if (referenceParent == null) {
+				continue;
+			}
+
 			// Find the FHIR_Id whose value matches the reference.
 			for (IElementValue fhirIdElement : fhirIds) {
 
@@ -1173,30 +1264,63 @@ public class MdmiUow implements Runnable {
 				}
 
 				// Clone the parent of the matching FHIR_Id element.
-				IElementValue idParent = fhirId.getParent();
-				IElementValue referenceParent = reference.getParent();
+				IElementValue idParent = fhirIdParents.get(fhirIdElement);
 
-				if (!(idParent instanceof XElementValue) || referenceParent == null) {
+				if (!(idParent instanceof XElementValue)) {
 					break;
 				}
 
-				XElementValue clonedParent = ((XElementValue) idParent).clone(true);
+				// Skip attaching when the referenced content is already present
+				// under this parent, e.g. carried over by an earlier clone of an
+				// enclosing resource.
+				XElementValue clonedParent = null;
 
-				// Attach the cloned element alongside the reference.
-				referenceParent.addChild(clonedParent);
-				clonedParent.setParent(referenceParent);
+				if (findChildBySemanticUniqueId(
+					referenceParent, idParent.getSemanticElement().getUniqueId()) == null) {
 
-				// Remove the original ID parent from the transfer collection.
-				// whattotransfer.remove(idParent);
+					clonedParent = ((XElementValue) idParent).clone(true);
 
-				// Remove original elements from the source semantic model.
-				// this.srcSemanticModel.removeElementValue(idParent);
-				// this.srcSemanticModel.removeElementValue(reference);
+					// Attach the cloned element where the reference structure was.
+					referenceParent.addChild(clonedParent);
+				}
 
-				// This reference has been resolved; process the next reference.
+				// The clone replaces the reference structure in the transfer set.
+				removeFromTransferSet(whattotransfer, reference);
+				this.srcSemanticModel.removeElementValue(reference);
+
+				if (clonedParent != null) {
+
+					// Add the entire clone subtree so it is walked like the
+					// original was, e.g. so container business elements in it
+					// still reach the target container collection.
+					clonedParent.accept(value -> whattotransfer.add(value));
+
+					// Queue references found inside the clone for resolution.
+					ArrayList<IElementValue> nestedReferences = new ArrayList<>();
+					collectReferenceMappedElementsRecursive(clonedParent, nestedReferences, new HashSet<>());
+					pending.addAll(nestedReferences);
+				}
+
+				// Remove the original, including any of its descendants still
+				// in the transfer set. Clones attached inside the subtree go
+				// with it — their content was already carried into the clone
+				// created above.
+				removeFromTransferSet(whattotransfer, idParent);
+				this.srcSemanticModel.removeElementValue(idParent);
+
+				// This reference has been resolved; process the next one.
 				break;
 			}
 		}
+	}
+
+	private void removeFromTransferSet(Set<IElementValue> whattotransfer, IElementValue element) {
+
+		if (element == null) {
+			return;
+		}
+
+		element.accept(value -> whattotransfer.remove(value));
 	}
 
 	void processConversions() {
@@ -1361,7 +1485,9 @@ public class MdmiUow implements Runnable {
 			}
 		}
 
+		printWhatToTransferHierarchy(whattotransfer);
 		resolveReferenceMappedElements(whattotransfer);
+		printWhatToTransferHierarchy(whattotransfer);
 		Set<MDMIBusinessElementReference> sourceBusinessElements = collectContainerBusinessElements(whattotransfer);
 
 		Set<SemanticElement> theTargetContainers = collectMatchingContainerBusinessElementIds(
