@@ -170,8 +170,6 @@ public class SemanticParser implements ISemanticParser {
 		for (IElementValue ses : eset.getAllElementValues()) {
 			if (isContainerWithParent(ses)) {
 				foundElements.add(ses);
-			} else {
-				System.err.println(ses.getSemanticElement().getName());
 			}
 		}
 
