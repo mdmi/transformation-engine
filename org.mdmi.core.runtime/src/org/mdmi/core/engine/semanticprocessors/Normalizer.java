@@ -39,7 +39,9 @@ public class Normalizer extends ConfigurableSemanticProcessor {
 				for (IElementValue newParentForNormal : elementSet.getElementValuesByName(parent)) {
 					String idValue = extractIdValue(parent, newParentForNormal);
 
-					xelementToBeNormalized.getParent().removeChild(xelementToBeNormalized);
+					if (xelementToBeNormalized.getParent() != null) {
+						xelementToBeNormalized.getParent().removeChild(xelementToBeNormalized);
+					}
 					newParentForNormal.addChild(xelementToBeNormalized);
 					xelementToBeNormalized.setParent(newParentForNormal);
 					// newParentForNormal.removeChild(xelementToBeNormalized);

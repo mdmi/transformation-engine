@@ -170,14 +170,24 @@ public class SemanticParser implements ISemanticParser {
 		for (IElementValue ses : eset.getAllElementValues()) {
 			if (isContainerWithParent(ses)) {
 				foundElements.add(ses);
+			} else {
+				System.err.println(ses.getSemanticElement().getName());
 			}
 		}
-		// printElementTree(valueSet.getAllElementValues());
+
 		logSplit(watch, "collect container elements (found=" + foundElements.size() + ")");
 
-		for (IElementValue elementValue : foundElements) {
-			processComputedChildren(elementValue, eset, properties);
+		// Execute computed outs at the root level
+
+		for (SemanticElement semanticElement : mdl.getElementSet().getSemanticElements()) {
+			if (!semanticElement.isMultipleInstances()) {
+				if (semanticElement.isComputedOut()) {
+					XElementValue xe = new XElementValue(semanticElement, valueSet);
+					getSemanticInterpreter().update(semanticElement.getName() + "_COMPUTEDOUT", xe);
+				}
+			}
 		}
+
 		logSplit(watch, "process computed semantic elements");
 
 		for (IElementValue elementValue : valueSet.getAllElementValues()) {
