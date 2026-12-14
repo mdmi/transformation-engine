@@ -186,6 +186,10 @@ public class SemanticParser implements ISemanticParser {
 			}
 		}
 
+		for (IElementValue elementValue : foundElements) {
+			processComputedChildren(elementValue, eset, properties);
+		}
+
 		logSplit(watch, "process computed semantic elements");
 
 		for (IElementValue elementValue : valueSet.getAllElementValues()) {
