@@ -817,33 +817,52 @@ public class MdmiUow implements Runnable {
 						"\nChecking target " + targetIndex + ": " + targetSemanticElement.getName() + " [uniqueId=" +
 								targetSemanticElement.getUniqueId() + "]");
 
-					// For non-Container targets, ensure that the target
-					// belongs to the target parent's semantic hierarchy.
-					if (targetParent != null && !"Container".equals(targetSemanticElement.getDatatype().getName())) {
+					// Targets must belong to the target parent's semantic
+					// hierarchy. Non-Container targets that do not are skipped.
+					// Container targets that do not are still created but left
+					// unattached so the orphan pass in updateTargetSemanticModel
+					// places them under their semantic parent.
+					IElementValue effectiveTargetParent = targetParent;
+
+					if (targetParent != null) {
 
 						SemanticElement parentSemantic = targetParent.getSemanticElement();
 
-						if (parentSemantic == null || !containsSemanticElement(parentSemantic, targetSemanticElement)) {
+						boolean descendant = parentSemantic != null &&
+								containsSemanticElement(parentSemantic, targetSemanticElement);
 
-							WALK_TRANSFER_LOGGER.trace(
-								"Skipping target " + targetSemanticElement.getName() +
-										": it is not a descendant of target parent " + (parentSemantic != null
-												? parentSemantic.getName()
-												: "null"));
+						if (!descendant) {
 
-							continue;
+							if ("Container".equals(targetSemanticElement.getDatatype().getName())) {
+
+								WALK_TRANSFER_LOGGER.trace(
+									"Target container " + targetSemanticElement.getName() +
+											" is not a descendant of target parent " + (parentSemantic != null
+													? parentSemantic.getName()
+													: "null") +
+											"; leaving unattached for semantic parent placement");
+
+								effectiveTargetParent = null;
+							} else {
+
+								WALK_TRANSFER_LOGGER.trace(
+									"Skipping target " + targetSemanticElement.getName() +
+											": it is not a descendant of target parent " + (parentSemantic != null
+													? parentSemantic.getName()
+													: "null"));
+
+								continue;
+							}
+						} else {
+							WALK_TRANSFER_LOGGER.trace("Target is a descendant of " + parentSemantic.getName());
 						}
-
-						WALK_TRANSFER_LOGGER.trace("Target is a descendant of " + parentSemantic.getName());
-					} else if (targetParent == null) {
-						WALK_TRANSFER_LOGGER.trace("No target parent; descendant " + "check is not applicable.");
 					} else {
-						WALK_TRANSFER_LOGGER.trace("Target is a Container; " + "descendant check is bypassed.");
+						WALK_TRANSFER_LOGGER.trace("No target parent; descendant " + "check is not applicable.");
 					}
 
 					// Create a new target XElementValue for this rule/target.
 					XElementValue targetElement = createXElementValue(
-						targetParent, sourceElement, targetSemanticElement, impl, tme);
+						effectiveTargetParent, sourceElement, targetSemanticElement, impl, tme);
 
 					if (targetElement == null) {
 						WALK_TRANSFER_LOGGER.trace("XElementValue creation failed.");
@@ -852,10 +871,10 @@ public class MdmiUow implements Runnable {
 
 					WALK_TRANSFER_LOGGER.trace("Created target XElementValue: " + targetElement.getUniqueId());
 
-					if (targetParent != null) {
-						targetElement.setParent(targetParent);
+					if (effectiveTargetParent != null) {
+						targetElement.setParent(effectiveTargetParent);
 
-						WALK_TRANSFER_LOGGER.trace("Set target parent: " + targetParent.getUniqueId());
+						WALK_TRANSFER_LOGGER.trace("Set target parent: " + effectiveTargetParent.getUniqueId());
 					}
 
 					// Process each source child independently under this

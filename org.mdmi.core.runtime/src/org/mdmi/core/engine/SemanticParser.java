@@ -43,6 +43,7 @@ import org.mdmi.core.ElementValueSet;
 import org.mdmi.core.IElementValue;
 import org.mdmi.core.ISemanticParser;
 import org.mdmi.core.ISyntaxNode;
+import org.mdmi.core.IValue;
 import org.mdmi.core.MdmiException;
 import org.mdmi.core.MdmiUtil;
 import org.slf4j.Logger;
@@ -1707,6 +1708,13 @@ public class SemanticParser implements ISemanticParser {
 			}
 		}
 
+		// Reference rules can clone the same source resource into several
+		// locations, which produces identical duplicate containers. Remove
+		// the exact duplicates so each is serialized only once.
+		for (IElementValue rootElementValue : elementValueSet.getElementValuesByName(rootSemantic)) {
+			removeDuplicateSiblings(elementValueSet, rootElementValue);
+		}
+
 		watch.split();
 
 		logger.trace(
@@ -1736,6 +1744,135 @@ public class SemanticParser implements ISemanticParser {
 			"Split processOutboundTargetMessage updateTargetSemanticModel updateTargetSemanticModel walkNullFlavor : " +
 					watch.toSplitString());
 
+	}
+
+	/**
+	 * Recursively removes exact duplicate siblings from the element value tree
+	 * rooted at the given element.
+	 */
+	private static void removeDuplicateSiblings(ElementValueSet elementValueSet, IElementValue parent) {
+		List<IElementValue> children = parent.getChildren();
+		for (int i = children.size() - 1; i > 0; i--) {
+			IElementValue candidate = children.get(i);
+			for (int j = 0; j < i; j++) {
+				if (elementValuesEqual(children.get(j), candidate)) {
+					logger.trace(
+						"Removing duplicate element " + candidate.getSemanticElement().getName() + " under " +
+								parent.getSemanticElement().getName());
+					removeElementTree(elementValueSet, candidate);
+					break;
+				}
+			}
+		}
+		for (IElementValue child : parent.getChildren()) {
+			removeDuplicateSiblings(elementValueSet, child);
+		}
+	}
+
+	/**
+	 * Removes an element value and its entire subtree from the element value
+	 * set and from its parent's children.
+	 */
+	private static void removeElementTree(ElementValueSet elementValueSet, IElementValue value) {
+		for (IElementValue child : value.getChildren()) {
+			removeElementTree(elementValueSet, child);
+		}
+		if (value.getParent() != null) {
+			value.getParent().removeChild(value);
+		}
+		elementValueSet.removeElementValue(value);
+	}
+
+	/**
+	 * Returns true if two element values have the same semantic element, the
+	 * same value, and pairwise equal children regardless of order.
+	 */
+	private static boolean elementValuesEqual(IElementValue a, IElementValue b) {
+		if (a.getSemanticElement() == null || b.getSemanticElement() == null) {
+			return false;
+		}
+		if (!a.getSemanticElement().getUniqueId().equals(b.getSemanticElement().getUniqueId())) {
+			return false;
+		}
+		if (!valuesEqual(a.getXValue(), b.getXValue())) {
+			return false;
+		}
+		List<IElementValue> aChildren = a.getChildren();
+		List<IElementValue> bChildren = b.getChildren();
+		if (aChildren.size() != bChildren.size()) {
+			return false;
+		}
+		List<IElementValue> remaining = new ArrayList<>(bChildren);
+		for (IElementValue aChild : aChildren) {
+			IElementValue match = null;
+			for (IElementValue bChild : remaining) {
+				if (elementValuesEqual(aChild, bChild)) {
+					match = bChild;
+					break;
+				}
+			}
+			if (match == null) {
+				return false;
+			}
+			remaining.remove(match);
+		}
+		return remaining.isEmpty();
+	}
+
+	/**
+	 * Returns true if two values contain equal raw values in the same order.
+	 */
+	private static boolean valuesEqual(IValue a, IValue b) {
+		if (a == null || b == null) {
+			return a == b;
+		}
+		List<Object> aValues = a.getValues();
+		List<Object> bValues = b.getValues();
+		if (aValues.size() != bValues.size()) {
+			return false;
+		}
+		for (int i = 0; i < aValues.size(); i++) {
+			if (!rawValuesEqual(aValues.get(i), bValues.get(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Compares raw value objects; structured and choice values are compared by
+	 * content, simple values by their string form.
+	 */
+	private static boolean rawValuesEqual(Object a, Object b) {
+		if (a == null || b == null) {
+			return a == b;
+		}
+		if (a instanceof XDataStruct && b instanceof XDataStruct) {
+			return dataStructsEqual((XDataStruct) a, (XDataStruct) b);
+		}
+		if (a instanceof XDataChoice && b instanceof XDataChoice) {
+			return dataChoicesEqual((XDataChoice) a, (XDataChoice) b);
+		}
+		return a.toString().equals(b.toString());
+	}
+
+	private static boolean dataStructsEqual(XDataStruct a, XDataStruct b) {
+		if (!a.getFields().equals(b.getFields())) {
+			return false;
+		}
+		for (String fieldName : a.getFields()) {
+			if (!valuesEqual(a.getXValue(fieldName), b.getXValue(fieldName))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean dataChoicesEqual(XDataChoice a, XDataChoice b) {
+		if (!java.util.Objects.equals(a.getChoiceName(), b.getChoiceName())) {
+			return false;
+		}
+		return valuesEqual(a.getXValue(), b.getXValue());
 	}
 
 	void normalizeSemantics(MessageModel mdl, ElementValueSet elementValueSet, Properties properties,
